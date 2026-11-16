@@ -1,3 +1,7 @@
+## ECC (principal)
+
+ECC (`ecc@ecc`, v2.2.3, instalado a nivel usuario desde github.com/affaan-m/ECC) es el arnés principal de trabajo en este proyecto. Prioriza sus skills, agentes y hooks antes que flujos ad hoc. Para reconfigurar usa `/ecc:configure-ecc` dentro de Claude Code. Las reglas de graphify siguen vigentes.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
