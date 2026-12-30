@@ -18,7 +18,8 @@ PWA offline-first para levantar fallas de infraestructura en los colegios del SL
 ## 2. Contenido del repositorio
 - `index.html`: toda la interfaz y la lógica (sin framework ni build).
 - `sw.js`: Service Worker (HTML network-first; assets cache-first). Subir `CACHE` cuando cambien archivos precacheados.
-- `vendor/`: SheetJS y Chart.js locales (la red del SLEP bloquea `cdnjs`; el CDN queda como respaldo).
+- `vendor/`: SheetJS y Chart.js locales (la red del SLEP bloquea `cdnjs`; el CDN queda como respaldo). `vendor/three/`: Three.js r170 y OrbitControls (licencia MIT incluida) para el Mapa 3D de Bodega.
+- `bodega3d.js`: módulo del **Mapa 3D de Bodega** (Bodega → 🧊 Mapa 3D). Se descarga solo al abrir esa sub-pestaña; el resto de la app no paga su peso. Un `import map` en `<head>` de `index.html` resuelve `three` hacia `vendor/three/`.
 - `apps-script/Codigo.gs`: backend completo. `appsscript.json`: manifiesto.
 - `BACKEND_ACCIONES.md`: contrato de las acciones del backend.
 - `pruebas/`: mock del backend y recorrido e2e (ver `pruebas/README.md`).
@@ -29,6 +30,7 @@ PWA offline-first para levantar fallas de infraestructura en los colegios del SL
 - **Interfaz:** un merge a `main` publica solo en GitHub Pages (1–2 min). Los equipos toman la versión nueva al recargar; en la app instalada puede requerir abrirla dos veces.
 - **Backend (manual):** Apps Script no se publica desde el repositorio. Copiar `apps-script/Codigo.gs` completo al editor, guardar y luego *Implementar → Administrar implementaciones → editar → Versión: Nueva versión*. Sin ese último paso la URL `/exec` sigue sirviendo el código anterior. Tras agregar hojas, ejecutar `setup` una vez (es idempotente).
 - **Pendiente de verificar:** que la versión desplegada incluya el último `Codigo.gs`. El cambio más reciente es `fotos_agregar` (sumar fotos a un ticket que ya tiene alguna). Sin él, la app lo avisa y guarda las fotos en el equipo.
+- **Mapa 3D de Bodega (nuevo):** requiere publicar el `Codigo.gs` actualizado (*Nueva versión*) **y ejecutar `setup` una vez** (escribe los encabezados nuevos de `MATERIAL` y crea `BODEGA_LAYOUT`). Sin eso el mapa funciona con la demostración y guarda solo en el equipo; al importar avisa que el servidor debe actualizarse. Las acciones nuevas son `bodega_importar` y `bodega_layout_guardar` (solo perfiles Infraestructura y Bodega). Las 100 SKU de demostración viven solo en memoria del navegador y nunca se envían.
 - Recomendado: pasar a `clasp` para desplegar desde el repositorio.
 
 ## 4. Configuración del backend (Propiedades del script)
@@ -36,7 +38,7 @@ Solo los nombres; los valores los tiene el administrador del proyecto.
 `MAIL_NOTIFICACIONES` (copia de avisos de tickets), `URL_WEBAPP` (base de los enlaces de voto), `VOTO_SECRET` (se crea sola), `GEMINI_API_KEY` (lectura de documentos con IA), `WA_TOKEN`, `WA_PHONE_ID`, `WA_VERIFY_TOKEN` (bot de WhatsApp). Los correlativos `SEQ_SLEP_2026`, `SEQ_EMG_2026` se guardan también ahí.
 
 ## 5. Modelo de datos (hojas)
-Definido en `SCHEMA` de `Codigo.gs`. **Regla:** las columnas nuevas se agregan siempre al final. Principales: `OBSERVACION` (ticket), `SUBSANACION`, `MATERIAL_USADO`, `COMENTARIO`, `USUARIO`, `COMUNA` (`id_gestor` = gestor de la comuna), `ESTABLECIMIENTO`, `RECINTO`, `ELEMENTO_GENERAL/ESPECIFICO`, `ACCION_TIPO`, `MATERIAL`, `HERRAMIENTA`, `BODEGA_*`, `CAJA_CHICA`, `EMPRESA`, `OC`, `OC_PARTIDA`, `VALIDACION`, `ASIGNACION`, `RUTA`.
+Definido en `SCHEMA` de `Codigo.gs`. **Regla:** las columnas nuevas se agregan siempre al final. Principales: `OBSERVACION` (ticket), `SUBSANACION`, `MATERIAL_USADO`, `COMENTARIO`, `USUARIO`, `COMUNA` (`id_gestor` = gestor de la comuna), `ESTABLECIMIENTO`, `RECINTO`, `ELEMENTO_GENERAL/ESPECIFICO`, `ACCION_TIPO`, `MATERIAL` (con las columnas de ubicación al final: `categoria`, `sector`, `pasillo`, `rack`, `nivel`, `posicion`, `fecha_ingreso`, `estado`), `BODEGA_LAYOUT` (una fila `LAYOUT` con las dimensiones de la bodega en JSON), `HERRAMIENTA`, `BODEGA_*`, `CAJA_CHICA`, `EMPRESA`, `OC`, `OC_PARTIDA`, `VALIDACION`, `ASIGNACION`, `RUTA`.
 
 ## 6. Perfiles y permisos
 Cinco perfiles: Infraestructura, Coordinador, Bodega, Director, Maestro. Detalle en el PowerPoint. El **gestor de comuna** no es un perfil: se define en `COMUNA.id_gestor` y da el OK de cierre con un enlace firmado que llega por correo.

@@ -11,3 +11,10 @@ node mock-server.js &              # terminal aparte
 node e2e.js
 ```
 Si el Excel no carga offline, `e2e.js` sirve SheetJS desde `node_modules` (el CDN suele estar bloqueado).
+
+## Mapa 3D de Bodega
+`bodega3d.js` prueba el gemelo digital (canvas WebGL, demostración de 100 SKU, búsqueda con viaje de cámara, clic con raycast, vistas, importación CSV/Excel, editar/mover/liberar, dimensiones, respaldo 2D sin WebGL):
+```bash
+cd pruebas && node bodega3d.js     # levanta solo el servidor estático (módulos ES no cargan por file://) y el mock
+```
+Chromium sin GPU necesita `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader` (el script ya los pasa). Variable `CHROMIUM_PATH` para otro ejecutable.

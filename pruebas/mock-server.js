@@ -13,7 +13,7 @@ const SCHEMA = {
   ELEMENTO_GENERAL: ['id_general','nombre'],
   ELEMENTO_ESPECIFICO: ['id_especifico','id_general','nombre'],
   ACCION_TIPO: ['id_accion','id_especifico','descripcion'],
-  MATERIAL: ['id_material','nombre','unidad','costo_referencial','stock','minimo'],
+  MATERIAL: ['id_material','nombre','unidad','costo_referencial','stock','minimo','categoria','sector','pasillo','rack','nivel','posicion','fecha_ingreso','estado'],
   USUARIO: ['id_usuario','usuario','hash','nombre','perfil','id_establecimiento','activo','telefono','correo'],
   OBSERVACION: ['ticket','id_local','id_establecimiento','id_recinto','id_especifico','descripcion',
     'foto_antes_url','fotos_antes_urls','prioridad','estado','fecha_registro','id_usuario_levanta',
@@ -27,6 +27,7 @@ const SCHEMA = {
     'id_usuario_entrega','id_usuario_recibe','ticket_asociado','fecha','actualizado'],
   BODEGA_SALDO: ['id','id_usuario','id_material','cantidad','actualizado'],
   BODEGA_CUSTODIA: ['id_herramienta','id_usuario','estado','fecha','actualizado'],
+  BODEGA_LAYOUT: ['id','json','id_usuario','actualizado'],
   BODEGA_RECEPCION: ['id_local','id_material','cantidad','valor_unitario','proveedor','documento','fecha','id_usuario','foto_url','actualizado'],
   CAJA_CHICA: ['id_local','id_material','cantidad','precio_unitario','id_usuario','foto_boleta_url','glosa','fecha','actualizado'],
   EMPRESA: ['id_empresa','nombre','rut'],
@@ -336,7 +337,40 @@ function permisoInfraestructura(id) { const u = buscar('USUARIO','id_usuario',id
 
 function bodegaPull(d) {
   const saldos = leer('BODEGA_SALDO').filter(s=>+s.cantidad>0).map(s=>({id_usuario:s.id_usuario,id_material:s.id_material,cantidad:s.cantidad}));
-  return {status:'ok', materiales:leer('MATERIAL'), herramientas:leer('HERRAMIENTA'), saldos, custodia:leer('BODEGA_CUSTODIA')};
+  return {status:'ok', materiales:leer('MATERIAL'), herramientas:leer('HERRAMIENTA'), saldos, custodia:leer('BODEGA_CUSTODIA'), layout:leerLayout()};
+}
+function leerLayout() { const f = leer('BODEGA_LAYOUT')[0]; if (!f || !f.json) return null; try { return JSON.parse(f.json); } catch (e) { return null; } }
+function bodegaLayoutGuardar(d) {
+  const l = d.layout || (d.data && d.data.layout), idu = d.id_usuario || (d.data && d.data.id_usuario);
+  if (!permisoBodega(idu)) return {status:'error', message:'sin permiso para configurar la bodega'};
+  if (!l || typeof l !== 'object') return {status:'error', message:'falta el layout'};
+  const json = JSON.stringify(l);
+  if (json.length > 4000) return {status:'error', message:'layout demasiado grande'};
+  upsert('BODEGA_LAYOUT','id','LAYOUT',{id:'LAYOUT', json, id_usuario:idu, actualizado:new Date().toISOString()});
+  return {status:'ok'};
+}
+function bodegaImportar(d) {
+  const b = d.data || d;
+  if (!permisoBodega(b.id_usuario)) return {status:'error', message:'sin permiso para importar inventario'};
+  const items = Array.isArray(b.items) ? b.items : [];
+  if (!items.length) return {status:'error', message:'no hay filas para importar'};
+  if (items.length > 1000) return {status:'error', message:'maximo 1000 filas por importacion'};
+  const txt = v => String(v == null ? '' : v).trim().slice(0, 200);
+  const num = v => { const n = +v; return isFinite(n) && n >= 0 ? n : 0; };
+  let creados = 0, actualizados = 0, omitidos = 0;
+  items.forEach(it => {
+    const id = txt(it.id_material);
+    if (!id || !txt(it.nombre)) { omitidos++; return; }
+    const prev = buscar('MATERIAL','id_material',id);
+    upsert('MATERIAL','id_material',id, Object.assign({}, prev || {}, {
+      id_material:id, nombre:txt(it.nombre), unidad:txt(it.unidad) || (prev && prev.unidad) || 'unidad',
+      costo_referencial: it.costo_referencial != null && it.costo_referencial !== '' ? num(it.costo_referencial) : ((prev && prev.costo_referencial) || 0),
+      stock:num(it.stock), minimo:num(it.minimo), categoria:txt(it.categoria), sector:txt(it.sector).toUpperCase(),
+      pasillo:txt(it.pasillo), rack:txt(it.rack), nivel:txt(it.nivel), posicion:txt(it.posicion), fecha_ingreso:txt(it.fecha_ingreso), estado:txt(it.estado)
+    }));
+    if (prev) actualizados++; else creados++;
+  });
+  return {status:'ok', creados, actualizados, omitidos};
 }
 
 function bodegaEntrega(d) {
@@ -501,7 +535,7 @@ function adminUsuario(d) {
 function adminCatalogo(d) {
   const c = d.data || {};
   if (!permisoInfraestructura(c.id_usuario_actor)) return {status:'error', message:'sin permiso para administrar catalogos'};
-  if (c.tipo_catalogo === 'material') upsert('MATERIAL','id_material',c.id_material, {id_material:c.id_material, nombre:c.nombre, unidad:c.unidad||'', costo_referencial:c.costo_referencial||0, stock:c.stock||0, minimo:c.minimo||0});
+  if (c.tipo_catalogo === 'material') upsert('MATERIAL','id_material',c.id_material, Object.assign({}, buscar('MATERIAL','id_material',c.id_material) || {}, {id_material:c.id_material, nombre:c.nombre, unidad:c.unidad||'', costo_referencial:c.costo_referencial||0, stock:c.stock||0, minimo:c.minimo||0}));
   else if (c.tipo_catalogo === 'herramienta') upsert('HERRAMIENTA','id_herramienta',c.id_herramienta, {id_herramienta:c.id_herramienta, nombre:c.nombre, codigo:c.codigo||''});
   else if (c.tipo_catalogo === 'empresa') upsert('EMPRESA','id_empresa',c.id_empresa, {id_empresa:c.id_empresa, nombre:c.nombre, rut:c.rut||''});
   else if (c.tipo_catalogo === 'establecimiento') upsert('ESTABLECIMIENTO','id_establecimiento',c.id_establecimiento, {
@@ -552,7 +586,7 @@ if (!buscar('USUARIO','usuario','admin')) appendFila('USUARIO', {id_usuario:'U00
 const ACTIONS = {
   login, catalogos, observacion: d=>guardarObservacion(d), subsanacion: d=>guardarSubsanacion(d),
   priorizar, pull,
-  bodega_pull: bodegaPull, bodega_entrega: bodegaEntrega, bodega_cierre_material: bodegaCierreMaterial,
+  bodega_pull: bodegaPull, bodega_importar: bodegaImportar, bodega_layout_guardar: bodegaLayoutGuardar, bodega_entrega: bodegaEntrega, bodega_cierre_material: bodegaCierreMaterial,
   bodega_devolucion_herramienta: bodegaDevolucionHerramienta, bodega_recepcion: bodegaRecepcion,
   bodega_caja_chica: bodegaCajaChica, caja_chica_pull: cajaChicaPull,
   gestion_pull: gestionPull, gestion_oc: gestionOC, gestion_avance: gestionAvance, gestion_recepcion_oc: gestionRecepcionOC,

@@ -108,7 +108,9 @@ const SCHEMA = {
   ACCION_TIPO:         ['id_accion','id_especifico','descripcion'],
   // stock/minimo: agregados para el Módulo 3 (Bodega). Las filas ya existentes quedan en
   // blanco hasta que reciban stock por bodega_recepcion o se editen desde Administración.
-  MATERIAL:            ['id_material','nombre','unidad','costo_referencial','stock','minimo'],
+  // categoria..estado: ubicacion fisica y datos del Mapa 3D de Bodega (agregados al final).
+  MATERIAL:            ['id_material','nombre','unidad','costo_referencial','stock','minimo',
+                        'categoria','sector','pasillo','rack','nivel','posicion','fecha_ingreso','estado'],
   USUARIO:             ['id_usuario','usuario','hash','nombre','perfil','id_establecimiento','activo','telefono','correo'],
   CONVERSACION:        ['telefono','estado','datos','ultimo_msg','actualizado'],
   // id_gestor_asignado / fotos_antes_urls: agregados (Módulo 5 y galería multi-foto).
@@ -136,6 +138,7 @@ const SCHEMA = {
                         'id_usuario_entrega','id_usuario_recibe','ticket_asociado','fecha','actualizado'],
   BODEGA_SALDO:        ['id','id_usuario','id_material','cantidad','actualizado'],
   BODEGA_CUSTODIA:     ['id_herramienta','id_usuario','estado','fecha','actualizado'],
+  BODEGA_LAYOUT:       ['id','json','id_usuario','actualizado'],   // Mapa 3D: dimensiones y distribucion de la bodega
   BODEGA_RECEPCION:    ['id_local','id_material','cantidad','valor_unitario','proveedor',
                         'documento','fecha','id_usuario','foto_url','actualizado'],
   // Compras pagadas con caja chica: se registran con foto de la boleta y suman directo al
@@ -215,6 +218,8 @@ function doPost(e) {
       case 'pull':        return json(pull(d));
       // ---- Módulo 3 · Bodega ----
       case 'bodega_pull':                    return json(bodegaPull(d));
+      case 'bodega_importar':                return json(bodegaImportar(d));
+      case 'bodega_layout_guardar':          return json(bodegaLayoutGuardar(d));
       case 'bodega_entrega':                 return json(bodegaEntrega(d));
       case 'bodega_cierre_material':         return json(bodegaCierreMaterial(d));
       case 'bodega_devolucion_herramienta':  return json(bodegaDevolucionHerramienta(d));
@@ -660,8 +665,67 @@ function bodegaPull(d) {
     materiales: leer('MATERIAL'),
     herramientas: leer('HERRAMIENTA'),
     saldos: saldos,
-    custodia: leer('BODEGA_CUSTODIA')
+    custodia: leer('BODEGA_CUSTODIA'),
+    layout: leerLayout()
   };
+}
+
+/** Mapa 3D de Bodega · dimensiones y distribucion (una sola fila JSON en BODEGA_LAYOUT). */
+function leerLayout() {
+  const f = leer('BODEGA_LAYOUT')[0];
+  if (!f || !f.json) return null;
+  try { return JSON.parse(f.json); } catch (e) { return null; }
+}
+function bodegaLayoutGuardar(d) {
+  const l = d.layout || (d.data && d.data.layout);
+  const idUsuario = d.id_usuario || (d.data && d.data.id_usuario);
+  if (!permisoBodega(idUsuario)) return {status:'error', message:'sin permiso para configurar la bodega'};
+  if (!l || typeof l !== 'object') return {status:'error', message:'falta el layout'};
+  const json = JSON.stringify(l);
+  if (json.length > 4000) return {status:'error', message:'layout demasiado grande'};
+  upsert('BODEGA_LAYOUT', 'id', 'LAYOUT', {id:'LAYOUT', json:json, id_usuario:idUsuario, actualizado:new Date()});
+  return {status:'ok'};
+}
+
+/** Mapa 3D de Bodega · alta/actualizacion masiva de SKU con su ubicacion (Excel/CSV o edicion en el mapa).
+ *  Solo hace upsert: nunca borra materiales. Conserva el costo y la unidad si el archivo no los trae. */
+function bodegaImportar(d) {
+  const b = d.data || d;
+  if (!permisoBodega(b.id_usuario)) return {status:'error', message:'sin permiso para importar inventario'};
+  const items = Array.isArray(b.items) ? b.items : [];
+  if (!items.length) return {status:'error', message:'no hay filas para importar'};
+  if (items.length > 1000) return {status:'error', message:'maximo 1000 filas por importacion'};
+  const txt = v => String(v == null ? '' : v).trim().slice(0, 200);
+  const num = v => { const n = +v; return isFinite(n) && n >= 0 ? n : 0; };
+  // Una sola lectura y una sola escritura de la hoja (rapido aun con cientos de filas).
+  const cols = SCHEMA.MATERIAL, sh = hoja('MATERIAL'), n = sh.getLastRow();
+  const vals = n >= 2 ? sh.getRange(2, 1, n - 1, cols.length).getValues() : [];
+  const idx = {}, idxNuevas = {}, nuevas = [];
+  vals.forEach((r, i) => { if (r[0] !== '') idx[String(r[0])] = i; });
+  let creados = 0, actualizados = 0, omitidos = 0;
+  items.forEach(it => {
+    const id = txt(it.id_material);
+    if (!id || !txt(it.nombre)) { omitidos++; return; }
+    const base = idx[id] != null ? vals[idx[id]] : (idxNuevas[id] != null ? nuevas[idxNuevas[id]] : null);
+    const prev = {}; if (base) cols.forEach((c, i) => prev[c] = base[i]);
+    const fila = Object.assign({}, prev, {
+      id_material: id, nombre: txt(it.nombre),
+      unidad: txt(it.unidad) || prev.unidad || 'unidad',
+      costo_referencial: it.costo_referencial != null && it.costo_referencial !== '' ? num(it.costo_referencial) : (prev.costo_referencial || 0),
+      stock: num(it.stock), minimo: num(it.minimo),
+      categoria: txt(it.categoria), sector: txt(it.sector).toUpperCase(),
+      pasillo: txt(it.pasillo), rack: txt(it.rack), nivel: txt(it.nivel), posicion: txt(it.posicion),
+      fecha_ingreso: txt(it.fecha_ingreso), estado: txt(it.estado)
+    });
+    const arr = cols.map(c => fila[c] !== undefined ? fila[c] : '');
+    if (idx[id] != null) { vals[idx[id]] = arr; actualizados++; }
+    else if (idxNuevas[id] != null) { nuevas[idxNuevas[id]] = arr; }
+    else { idxNuevas[id] = nuevas.length; nuevas.push(arr); creados++; }
+  });
+  if (vals.length) sh.getRange(2, 1, vals.length, cols.length).setValues(vals);
+  if (nuevas.length) sh.getRange(2 + vals.length, 1, nuevas.length, cols.length).setValues(nuevas);
+  console.log('bodegaImportar por ' + b.id_usuario + ': ' + creados + ' nuevos, ' + actualizados + ' actualizados, ' + omitidos + ' omitidos');
+  return {status:'ok', creados:creados, actualizados:actualizados, omitidos:omitidos};
 }
 
 /** Vale de entrega (material, descuenta stock) o acta de custodia (herramienta, no descuenta). */
@@ -962,10 +1026,12 @@ function adminCatalogo(d) {
   const c = d.data || {};
   if (!permisoInfraestructura(c.id_usuario_actor)) return {status:'error', message:'sin permiso para administrar catalogos'};
   if (c.tipo_catalogo === 'material') {
-    upsert('MATERIAL', 'id_material', c.id_material, {
+    // Conserva las columnas de ubicacion del Mapa 3D (categoria..estado) al editar desde Administracion.
+    const previo = buscar('MATERIAL', 'id_material', c.id_material) || {};
+    upsert('MATERIAL', 'id_material', c.id_material, Object.assign({}, previo, {
       id_material: c.id_material, nombre: c.nombre, unidad: c.unidad || '',
       costo_referencial: c.costo_referencial || 0, stock: c.stock || 0, minimo: c.minimo || 0
-    });
+    }));
   } else if (c.tipo_catalogo === 'herramienta') {
     upsert('HERRAMIENTA', 'id_herramienta', c.id_herramienta, {
       id_herramienta: c.id_herramienta, nombre: c.nombre, codigo: c.codigo || ''
@@ -1104,6 +1170,16 @@ function hoja(nombre) {
   return sh;
 }
 
+/** Escribe el encabezado completo de una hoja ya existente (cuando se agregaron columnas al final del esquema). */
+function asegurarEncabezados(nombre) {
+  const cols = SCHEMA[nombre];
+  const sh = hoja(nombre);
+  const actual = sh.getRange(1, 1, 1, cols.length).getValues()[0];
+  if (actual.join('|') !== cols.join('|')) {
+    sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
+  }
+}
+
 function leer(nombre) {
   const sh = hoja(nombre);
   const n = sh.getLastRow();
@@ -1192,7 +1268,7 @@ function json(o) {
  */
 
 function setup() {
-  Object.keys(SCHEMA).forEach(n => hoja(n));   // crea las 12 hojas con encabezados
+  Object.keys(SCHEMA).forEach(n => { hoja(n); asegurarEncabezados(n); });   // crea las hojas y completa los encabezados de columnas nuevas
 
   sembrar('COMUNA', 'id_comuna', COMUNAS);
   sembrar('ELEMENTO_GENERAL', 'id_general', GENERALES);

@@ -10,6 +10,9 @@
 <link rel="manifest" href="manifest.json">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" media="print" onload="this.media='all'">
+<!-- Mapa 3D de Bodega: Three.js sale de vendor/three/ (sin CDN). El import map resuelve el nombre "three"
+     que usa OrbitControls; el módulo bodega3d.js se descarga solo al abrir Bodega → Mapa 3D. -->
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js"}}</script>
 <!-- Analítica IA (Módulo 5): SheetJS para leer Excel, Chart.js para los gráficos. Se cargan
      diferidos y solo se usan si el usuario entra a esa pestaña; si no hay internet, esa
      pestaña muestra un aviso en vez de romper el resto de la app (ver iaLibsListas()). -->
@@ -114,6 +117,7 @@
 
   /* Main */
   main { padding: 16px; max-width: 640px; margin: 0 auto; }
+  main.wide3d { max-width: 1500px; }   /* el Mapa 3D necesita más ancho que el resto de la app */
 
   /* Cards */
   .card {
@@ -734,7 +738,11 @@
         <button class="subtab-btn" data-sp="bod-entregar" onclick="showSub('bodega','bod-entregar')">➡️ Entregar</button>
         <button class="subtab-btn" data-sp="bod-custodia" onclick="showSub('bodega','bod-custodia')">🧰 Custodia</button>
         <button class="subtab-btn" data-sp="bod-recepcion" onclick="showSub('bodega','bod-recepcion')">🚚 Recepción</button>
+        <button class="subtab-btn" data-sp="bod-3d" onclick="showSub('bodega','bod-3d')">🧊 Mapa 3D</button>
       </div>
+
+      <!-- Mapa 3D (gemelo digital de la bodega): lo monta bodega3d.js -->
+      <div class="subpanel" id="bod-3d"><div id="b3d-root"></div></div>
 
       <!-- Inventario -->
       <div class="subpanel on" id="bod-inventario">
@@ -1277,7 +1285,8 @@ const LS = {
   obs:'lev_obs', sub:'lev_sub', cola:'lev_cola', tema:'theme',
   inv:'lev_inv', bodcola:'lev_bodcola', ocs:'lev_ocs',
   validcola:'lev_validcola', admincola:'lev_admincola',
-  asig:'lev_asig', asigcola:'lev_asigcola', cch:'lev_cch', rutas:'lev_rutas'
+  asig:'lev_asig', asigcola:'lev_asigcola', cch:'lev_cch', rutas:'lev_rutas',
+  b3dcola:'lev_b3dcola', b3dlayout:'lev_b3dlayout'
 };
 const leerLS = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch(e) { return def; } };
 
@@ -1313,6 +1322,7 @@ let ocs       = leerLS(LS.ocs, []);
 let ocActual  = null, partidaActual = null;
 let validCola = leerLS(LS.validcola, []);   // validaciones de cierre (conforme/reabierto) locales
 let adminCola = leerLS(LS.admincola, []);   // altas/ediciones de usuarios y catálogos locales
+let b3dCola   = leerLS(LS.b3dcola, []);       // Mapa 3D de Bodega: importaciones, ediciones de ubicación y dimensiones pendientes
 
 // ---- Módulo 6 · Analítica IA ----
 let iaData = null, iaCols = null, iaFiltros = {}, iaCharts = {c1:null, c2:null};
@@ -1443,6 +1453,7 @@ function entrarApp() {
   // Reportes (costos, seguimiento, informes por colegio y analítica IA en una sola pestaña): exclusivo Infraestructura
   document.getElementById('tab-reportes').style.display = p==='Infraestructura' ? '' : 'none';
   if (p!=='Bodega' && p!=='Coordinador') iniciarLevantamiento();
+  b3dPrecalentar();
   refrescarTodo();
   if (navigator.onLine) sincronizarTodo(true);
   else { pintarInventario(); }
@@ -2357,6 +2368,16 @@ async function enviarUno(tipo, id) {
     payload = {action:tipo, data: item};
     onOk = () => { item.synced = true; guardar(LS.admincola, adminCola); };
 
+  } else if (tipo === 'b3d_importar' || tipo === 'b3d_layout') {
+    const item = b3dCola.find(x=>x.id_local===id); if (!item) return true;
+    payload = tipo === 'b3d_importar'
+      ? {action:'bodega_importar', data:{id_usuario: sesion.id_usuario, items: item.items}}
+      : {action:'bodega_layout_guardar', id_usuario: sesion.id_usuario, layout: item.layout};
+    onOk = () => {
+      b3dCola = b3dCola.filter(x=>x!==item); guardar(LS.b3dcola, b3dCola);
+      if (tipo === 'b3d_layout') { guardar(LS.b3dlayout, {layout:item.layout, synced:true}); if (inv) { inv.layout = item.layout; guardar(LS.inv, inv); } }
+    };
+
   } else if (tipo === 'asignacion_guardar' || tipo === 'comuna_gestor') {
     const item = asigCola.find(x=>x.id_local===id); if (!item) return true;
     payload = {action:tipo, data: item};
@@ -2364,7 +2385,7 @@ async function enviarUno(tipo, id) {
 
   } else return true;
 
-  const r = await api(payload);
+  const r = await api(payload, payload.action === 'bodega_importar' ? 240000 : undefined);   // una importación grande tarda más
   if (!r || r.status !== 'ok') return false;
   if (onOk) {
     try { onOk(r); }
@@ -2416,7 +2437,7 @@ async function sincronizarTodo(silencioso) {
   const ri = await api({action:'bodega_pull', id_usuario:sesion.id_usuario, perfil:sesion.perfil});
   if (ri && ri.status==='ok') {
     inv = {materiales: ri.materiales||[], herramientas: ri.herramientas||[],
-           saldos: ri.saldos||[], custodia: ri.custodia||[]};
+           saldos: ri.saldos||[], custodia: ri.custodia||[], layout: ri.layout||null};
     guardar(LS.inv, inv);
   }
 
@@ -2746,10 +2767,56 @@ document.addEventListener('click', e => {
   const tr = e.target.closest('#rc-tbody tr[data-k]'); if (tr) rcToggle('est', tr.dataset.k);
 });
 
+// ==================== BODEGA · MAPA 3D ====================
+// El módulo bodega3d.js (y Three.js, en vendor/three/) se descargan solo al abrir Bodega → Mapa 3D.
+// Los datos son las filas de la hoja MATERIAL con las columnas de ubicación; los cambios van por la cola
+// de envío (funciona sin señal). La demostración de 100 SKU vive solo en memoria y nunca se envía.
+const B3D_ARCHIVOS = ['bodega3d.js', 'vendor/three/three.module.min.js', 'vendor/three/OrbitControls.js'];
+let b3dInst = null, b3dCargando = false;
+const B3D_ADAPTADOR = {
+  items: () => (inv?.materiales?.length ? inv.materiales : (cat?.materiales || [])),
+  layout: () => { const l = leerLS(LS.b3dlayout, null); return (l && !l.synced) ? l.layout : (inv?.layout || (l && l.layout) || null); },
+  puedeEditar: () => sesion?.perfil === 'Infraestructura' || sesion?.perfil === 'Bodega',
+  XLSX: () => (typeof XLSX !== 'undefined' ? XLSX : null),
+  toast: (m, t) => toast(m, t),
+  guardarItems: async rows => {
+    const sync = lista => rows.forEach(r => {
+      const i = lista.findIndex(m => String(m.id_material) === String(r.id_material));
+      if (i >= 0) lista[i] = Object.assign({}, lista[i], r); else lista.push(Object.assign({unidad: 'unidad', costo_referencial: 0}, r));
+    });
+    if (inv) { inv.materiales = inv.materiales || []; sync(inv.materiales); guardar(LS.inv, inv); }
+    if (cat) { cat.materiales = cat.materiales || []; sync(cat.materiales); guardar(LS.cat, cat); }
+    const id = uid('B3I'); b3dCola.push({id_local: id, items: rows}); guardar(LS.b3dcola, b3dCola); encolar('b3d_importar', id);
+    return {ok: true, enviado: await enviarUno('b3d_importar', id)};
+  },
+  guardarLayout: async layout => {
+    guardar(LS.b3dlayout, {layout, synced: false});
+    const id = uid('B3L'); b3dCola.push({id_local: id, layout}); guardar(LS.b3dcola, b3dCola); encolar('b3d_layout', id);
+    return {ok: true, enviado: await enviarUno('b3d_layout', id)};
+  }
+};
+async function b3dAbrir() {
+  const root = document.getElementById('b3d-root');
+  if (!b3dInst) {
+    if (b3dCargando) return; b3dCargando = true;
+    root.innerHTML = '<div class="empty"><div class="spinner" style="margin:auto"></div><p>Cargando el mapa 3D…</p></div>';
+    try { const mod = await import('./bodega3d.js'); root.innerHTML = ''; b3dInst = await mod.montar(root, B3D_ADAPTADOR); }
+    catch (e) { console.warn('Mapa 3D:', e); root.innerHTML = '<div class="empty"><div class="ico">📡</div><p>No se pudo cargar el mapa 3D. La primera vez se necesita conexión; después queda guardado en este equipo.</p></div>'; b3dCargando = false; return; }
+    b3dCargando = false;
+  }
+  b3dInst.visibleHoy = true; b3dInst.mostrar();
+}
+function b3dOcultar() { if (b3dInst) { b3dInst.visibleHoy = false; b3dInst.ocultar(); } }
+// Deja el mapa 3D en la caché del Service Worker para que abra sin señal (solo a quien usa Bodega).
+function b3dPrecalentar() {
+  if (location.protocol === 'file:' || !navigator.onLine || !(sesion?.perfil === 'Infraestructura' || sesion?.perfil === 'Bodega')) return;
+  (window.requestIdleCallback || (f => setTimeout(f, 4000)))(() => B3D_ARCHIVOS.forEach(a => fetch(a).catch(() => {})));
+}
+
 // ==================== SUB-PESTAÑAS (Bodega / Gestión / Administración) ====================
 function showSub(grupo, id) {
   const map = {
-    bodega: ['bod-inventario','bod-entregar','bod-custodia','bod-recepcion'],
+    bodega: ['bod-inventario','bod-entregar','bod-custodia','bod-recepcion','bod-3d'],
     cajachica: ['cch-registrar','cch-reporte'],
     gestion: ['ges-bandeja','ges-validacion','ges-oc','ges-admin','ges-asignaciones','ges-rutas','ges-fotos'],
     reportes: ['rep-costos','rep-seguimiento','rep-informes','rep-ia'],
@@ -2767,6 +2834,7 @@ function showSub(grupo, id) {
     'adm-usuarios': pintarAdminUsuarios, 'adm-materiales': ()=>pintarAdminCatalogo('material'),
     'adm-herramientas': ()=>pintarAdminCatalogo('herramienta'), 'adm-empresas': ()=>pintarAdminCatalogo('empresa'),
     'adm-establecimientos': ()=>pintarAdminCatalogo('establecimiento'),
+    'bod-3d': b3dAbrir,
     'rep-costos': pintarCostos, 'rep-seguimiento': pintarSeguimiento, 'rep-informes': pintarResumenReporte,
     'ges-asignaciones': pintarAsignaciones,
     'ges-rutas': pintarRutas,
@@ -2775,6 +2843,7 @@ function showSub(grupo, id) {
     'cch-reporte': pintarReporteCajaChica
   };
   if (grupo === 'gestion') { const m = document.getElementById('gestion-menu'); if (m) m.style.display = 'none'; }
+  if (grupo === 'bodega') { document.querySelector('main').classList.toggle('wide3d', id === 'bod-3d'); if (id !== 'bod-3d') b3dOcultar(); }
   if (refrescos[id]) refrescos[id]();
 }
 
@@ -4704,6 +4773,7 @@ function dibujarSegChart(canvasId, tipo, labels, datasets, opts) {
 
 // ==================== UI GENERAL ====================
 function refrescarTodo() {
+  if (b3dInst && b3dInst.visibleHoy) b3dInst.refrescar();
   const visibles = scopedObs();
   const abiertas = visibles.filter(o=>o.estado==='Pendiente'||o.estado==='En proceso'||o.estado==='Ejecutado'||o.estado==='Reabierto');
   document.getElementById('stat-total').textContent   = visibles.length;
@@ -4739,6 +4809,7 @@ function refrescarTodo() {
 }
 
 function showTab(t) {
+  if (t !== 'bodega') { b3dOcultar(); document.querySelector('main').classList.remove('wide3d'); }
   ['dashboard','levantamiento','subsanacion','registros','bodega','cajachica','gestion','reportes'].forEach(x=>{
     document.getElementById('tab-content-'+x).style.display = x===t ? 'block':'none';
     document.getElementById('tab-'+x).classList.toggle('active', x===t);
@@ -4746,7 +4817,7 @@ function showTab(t) {
   if (t==='subsanacion') renderPendientes();
   if (t==='registros')   renderRegistros();
   if (t==='dashboard')   refrescarTodo();
-  if (t==='bodega')      { poblarRecepcionSelect(); showSub('bodega','bod-inventario'); }
+  if (t==='bodega')      { poblarRecepcionSelect(); showSub('bodega', b3dInst && b3dInst.visibleHoy ? 'bod-3d' : 'bod-inventario'); }
   if (t==='cajachica')   { poblarCajaChicaSelect(); showSub('cajachica','cch-registrar'); }
   // El Coordinador solo tiene acceso al subtab de Asignaciones dentro de Gestión
   if (t==='gestion')     showSub('gestion', sesion.perfil==='Coordinador' ? 'ges-asignaciones' : 'ges-bandeja');
