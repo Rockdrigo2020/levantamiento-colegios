@@ -11,7 +11,8 @@
 // v7: iconos del manifest pasan de SVG embebido a PNG reales (icon-192/512/512-maskable),
 //     requisito de PWABuilder para empaquetar como APK/AAB — se agregan al precache.
 // v8: SheetJS y Chart.js se sirven desde vendor/ (redes que bloquean cdnjs) y se precachean.
-const CACHE = 'levantapp-v8';
+// v9: Mapa 3D de Bodega (bodega3d.js + vendor/three/): se cachean al abrirlos (cache-first) y se precalientan en el login de Bodega.
+const CACHE = 'levantapp-v9';
 const BASE = self.registration.scope;
 const ASSETS = [
   BASE,

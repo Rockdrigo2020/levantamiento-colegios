@@ -95,6 +95,20 @@ Respuesta:
 ```
 `custodia[].estado` ∈ `En custodia | Devuelta`.
 
+`materiales[]` puede traer además las columnas de ubicación del Mapa 3D: `categoria`, `sector`, `pasillo`, `rack`, `nivel`, `posicion`, `fecha_ingreso`, `estado`. La respuesta incluye `layout` (dimensiones de la bodega, o `null`).
+
+### `bodega_importar` · `bodega_layout_guardar` (Mapa 3D)
+Solo perfiles Infraestructura y Bodega. Solo agregan o actualizan: **nunca borran**.
+```json
+{"action":"bodega_importar","data":{"id_usuario":"U001","items":[
+  {"id_material":"SKU-1","nombre":"Tubo LED","categoria":"Eléctrico","stock":40,"minimo":10,
+   "sector":"A","pasillo":1,"rack":1,"nivel":1,"posicion":1,"fecha_ingreso":"2026-03-15","estado":"Disponible"}]}}
+```
+Máximo 1000 filas por llamada; conserva unidad y costo si la fila no los trae. Respuesta: `{"status":"ok","creados":n,"actualizados":n,"omitidos":n}`.
+```json
+{"action":"bodega_layout_guardar","id_usuario":"U001","layout":{"sectores":2,"pasillos":2,"racks":4,"niveles":3,"posiciones":4,"rackAncho":2.4,"rackFondo":1.1,"nivelAlto":1.3,"pasilloAncho":3.2}}
+```
+
 ### `bodega_entrega`
 Vale de entrega (material) o acta de custodia (herramienta). El frontend ya descontó el
 stock/actualizó el saldo local de forma optimista; el servidor debe hacer lo mismo y
